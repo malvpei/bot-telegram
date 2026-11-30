@@ -82,13 +82,17 @@ from app.parkez_apps import (
 )
 from app.publication_copy import PublicationComposer
 from app.publication_writer import PublicationWriter
+from app.r2_image_exclusions import (
+    CARTOOLS_EXCLUDED_R2_IMAGE_IDS,
+    TYPE_4_EXCLUDED_R2_IMAGE_IDS,
+    TYPE_5_EXCLUDED_R2_IMAGE_IDS,
+)
 from app.r2_storage import R2_IMAGE_EXTENSIONS, R2Object, R2StorageClient
 from app.render import VideoRenderer
 from app.selector import ImageSelector, TYPE_2_TIP3_FIXED_IMAGE_NAME
 from app.state import StateStore
 from app.story_images import StoryCarouselImageGenerator
 from app.texts import ScriptGenerator
-from app.type_4_image_exclusions import TYPE_4_EXCLUDED_R2_IMAGE_IDS
 from app.type_5 import TYPE_5_BUSINESS_PAIRS, type_5_slide_texts, type_5_social_copies
 
 
@@ -1245,16 +1249,13 @@ class VideoCreationService:
                     listed_images = fallback_images
 
         priority_prefix = f"{listing_prefix}{R2_PRIORITY_IMAGE_FOLDER}"
+        is_type_4 = video_type == VideoType.ADVICE
         images_by_identity = self._r2_images_by_identity(
-            listed_images, priority_prefix if video_type == VideoType.ADVICE else None,
+            listed_images,
+            priority_prefix if is_type_4 else None,
+            excluded_ids=TYPE_4_EXCLUDED_R2_IMAGE_IDS if is_type_4 else frozenset(),
         )
-        if video_type == VideoType.ADVICE:
-            images_by_identity = {
-                identity: image
-                for identity, image in images_by_identity.items()
-                if identity not in TYPE_4_EXCLUDED_R2_IMAGE_IDS
-            }
-        else:
+        if not is_type_4:
             images_by_identity = {
                 f"{self.settings.r2_bucket}:{prefix}:{identity}": image
                 for identity, image in images_by_identity.items()
@@ -1567,6 +1568,18 @@ class VideoCreationService:
                     listed_images = fallback_images
         priority_prefix = f"{listing_prefix}{R2_PRIORITY_IMAGE_FOLDER}"
         images_by_identity = self._r2_images_by_identity(listed_images, priority_prefix)
+        # Determine priority from the original batch to preserve the saved
+        # order of pending photos if that batch is excluded.
+        priority_ids = [
+            image_id
+            for image_id, image in images_by_identity.items()
+            if image.key.startswith(priority_prefix)
+        ] or self._latest_cartools_upload_batch_ids(images_by_identity)
+        images_by_identity = {
+            image_id: image
+            for image_id, image in images_by_identity.items()
+            if image_id not in CARTOOLS_EXCLUDED_R2_IMAGE_IDS
+        }
         if not images_by_identity:
             attempted = " o ".join(repr(item) for item in attempted_prefixes)
             raise ValueError(
@@ -1575,14 +1588,11 @@ class VideoCreationService:
             )
 
         queue_ids = list(images_by_identity)
-        priority_ids = [
-            image_id
-            for image_id, image in images_by_identity.items()
-            if image.key.startswith(priority_prefix)
-        ] or self._latest_cartools_upload_batch_ids(images_by_identity)
         selected_identity, queue_restarted = self.state.peek_next_cartools_image_id(
             queue_ids,
-            priority_ids=priority_ids,
+            priority_ids=[
+                image_id for image_id in priority_ids if image_id in images_by_identity
+            ],
         )
         selected = images_by_identity.get(str(selected_identity or ""))
         if selected is None:
@@ -1770,7 +1780,9 @@ class VideoCreationService:
                 item.key,
             ),
         )
-        images = self._r2_images_by_identity(listed_images, priority_prefix)
+        images = self._r2_images_by_identity(
+            listed_images, priority_prefix, excluded_ids=TYPE_5_EXCLUDED_R2_IMAGE_IDS,
+        )
         r2_image_count = len(TYPE_5_ROLES) - 1
         if len(images) < r2_image_count:
             raise ValueError(
@@ -2655,11 +2667,17 @@ class VideoCreationService:
         return f"key:{video.key}"
 
     def _r2_images_by_identity(
-        self, images: list[R2Object], priority_prefix: str | None = None,
+        self,
+        images: list[R2Object],
+        priority_prefix: str | None = None,
+        *,
+        excluded_ids: frozenset[str] = frozenset(),
     ) -> dict[str, R2Object]:
-        identified_images = [
-            (self._r2_template_content_identity(image), image) for image in images
-        ]
+        identified_images = []
+        for image in images:
+            image_id = self._r2_template_content_identity(image)
+            if image_id not in excluded_ids:
+                identified_images.append((image_id, image))
         catalog_ids = {
             image_id for image_id, image in identified_images
             if priority_prefix and not image.key.startswith(priority_prefix)

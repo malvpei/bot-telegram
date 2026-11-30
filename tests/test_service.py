@@ -1405,6 +1405,62 @@ def test_cartools_r2_falls_back_when_prefix_repeats_bucket_name(tmp_path):
     assert selection.media.source_id == "r2-cartools:cartools/911.jpeg"
 
 
+def test_r2_quality_exclusions_skip_copies_and_keep_pending_queue_order(tmp_path, monkeypatch):
+    excluded = frozenset({"etag:weak:100", "etag:weak-priority:100"})
+    monkeypatch.setattr(service_module, "CARTOOLS_EXCLUDED_R2_IMAGE_IDS", excluded)
+    monkeypatch.setattr(service_module, "TYPE_5_EXCLUDED_R2_IMAGE_IDS", excluded)
+    monkeypatch.setattr(service_module.random, "sample", lambda images, *, k: images[:k])
+
+    old_upload = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    type_5_prefix = "tipo4/imagenstipo4"
+    type_5_catalog = [f"{type_5_prefix}/catalog-{index}.jpg" for index in range(3)]
+    type_5_priority = f"{type_5_prefix}/priority/approved.jpg"
+    storage = CartoolsR2Storage([
+        R2Object("cartools/a-consumed.jpg", 100, "consumed", old_upload),
+        R2Object("cartools/b-excluded.jpg", 100, "weak", old_upload),
+        R2Object("cartools/c-pending.jpg", 100, "pending", old_upload),
+        R2Object(
+            "cartools/d-pending.jpg", 100, "later", old_upload + timedelta(days=1),
+        ),
+        R2Object("cartools/priority/excluded-copy.jpg", 100, "weak", old_upload),
+        R2Object(
+            "cartools/priority/excluded.jpg", 100, "weak-priority", old_upload + timedelta(days=2),
+        ),
+        *(R2Object(key, 100, f"catalog-{index}") for index, key in enumerate(type_5_catalog)),
+        R2Object(f"{type_5_prefix}/excluded.jpg", 100, "weak"),
+        R2Object(f"{type_5_prefix}/priority/excluded-copy.jpg", 100, "weak"),
+        R2Object(f"{type_5_prefix}/priority/excluded.jpg", 100, "weak-priority"),
+        R2Object(type_5_priority, 100, "approved"),
+    ])
+    service = VideoCreationService.__new__(VideoCreationService)
+    service.settings = replace(
+        get_settings(),
+        state_dir=tmp_path / "state",
+        r2_cartools_image_prefix="cartools",
+        r2_type_5_image_prefix=type_5_prefix,
+    )
+    service.state = StateStore(service.settings.state_dir)
+    service.r2_storage = storage
+    saved_ids = ["etag:consumed:100", "etag:weak:100", "etag:pending:100", "etag:later:100"]
+    assert service.state.peek_next_cartools_image_id(saved_ids) == (saved_ids[0], False)
+    assert service.state.remember_cartools_image_choice(saved_ids[0], saved_ids)
+
+    tools = service._download_next_cartools_image_from_r2(tmp_path / "tools-first")
+    assert service.state.remember_cartools_image_choice(tools.queue_id, list(tools.queue_ids))
+    service._download_next_cartools_image_from_r2(tmp_path / "tools-second")
+    assert tools.queue_ids == ("etag:consumed:100", "etag:pending:100", "etag:later:100")
+
+    type_5 = service._download_type_5_images_from_r2(tmp_path / "type-5-first")
+    assert type_5.priority_ids == ["etag:approved:100"]
+    service.state.remember_type_5_priority_image_choices(type_5.priority_ids)
+    service._download_type_5_images_from_r2(tmp_path / "type-5-second")
+
+    assert storage.downloaded_keys == [
+        "cartools/c-pending.jpg", "cartools/d-pending.jpg",
+        type_5_priority, *type_5_catalog[:2], *type_5_catalog,
+    ]
+
+
 def test_cartools_queues_do_not_advance_when_rendering_fails(
     tmp_path,
     monkeypatch,
