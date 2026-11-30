@@ -34,7 +34,6 @@ from app.models import (
 )
 from app.r2_storage import R2Object
 from app.parkez_mode3 import build_parkez_mode3_script
-from app.publication_copy import publication_context
 from app.render import VideoRenderer
 from app.service import TYPE_5_DROPRADAR_FIXED_IMAGE_NAME, VideoCreationService
 from app.state import StateStore
@@ -687,8 +686,9 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
         service.state = StateStore(settings.state_dir)
         service.renderer = FakeRenderer()
         service.r2_storage = r2_storage
+        service._job_lock = Lock()
 
-        spanish = service._create_video_locked(
+        spanish = service.create_video(
             VideoRequest(
                 chat_id=1,
                 user_id=10,
@@ -697,7 +697,7 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
                 account_inputs=[],
             )
         )
-        english = service._create_video_locked(
+        english = service.create_video(
             VideoRequest(
                 chat_id=1,
                 user_id=10,
@@ -757,7 +757,7 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
             "un dropshipper millonario me contó la regla número #1 para vender fácilmente",
             "un dropshipper millonario me contó la regla numero #1 para hacer más de 30k al mes",
         ):
-            result = service._create_video_locked(
+            result = service.create_video(
                 VideoRequest(
                     chat_id=1,
                     user_id=10,
@@ -1621,7 +1621,6 @@ def test_car_tools_plan_uses_only_allowlist_and_its_own_rotation(
     assert result.slides[4].text == "5. miDGT\nLleva tu carnet en el móvil y consulta tus puntos"
     assert "miDGT" in result.preview_text
     assert "miDGT" in result.social_copy.description
-    assert "miDGT" in publication_context(result)["entities"]
     assert result.slides[-1].fixed_asset is False
     assert result.slides[-1].role == SlideRole.CAR_TOOL_R2
     assert result.slides[-1].text == ""
@@ -2275,9 +2274,9 @@ def test_create_template_video_picks_video_from_configured_folder():
         result = service.create_template_video()
 
         assert result.video_path.exists()
-        assert result.social_copy.title
-        assert 4 <= len(result.social_copy.hashtags) <= 6
-        assert "#dropshipping" in result.social_copy.hashtags
+        assert result.social_copy.title == ""
+        assert result.social_copy.description
+        assert len(result.social_copy.hashtags) == 5
         assert result.social_copy.hashtag_line.startswith("#")
         assert service.renderer.template_input_video == chosen
     finally:
@@ -2309,10 +2308,9 @@ def test_create_template_video_can_render_english_version(monkeypatch):
 
         assert result.video_path.exists()
         assert service.renderer.template_language == Language.EN
-        assert result.social_copy.title
-        assert 4 <= len(result.social_copy.hashtags) <= 6
-        assert "#dropshipping" in result.social_copy.hashtags
-        assert "herramientas" not in result.social_copy.title.lower()
+        assert result.social_copy.title == ""
+        assert len(result.social_copy.hashtags) == 5
+        assert result.social_copy.description.startswith("If you want to launch")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

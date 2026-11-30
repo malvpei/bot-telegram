@@ -478,40 +478,14 @@ persona y, como máximo, un paisaje sin persona.
 
 ### Textos para publicar
 
-Todas las familias usan un redactor común después de terminar correctamente la
-generación. Trabaja con el idioma final y los textos de las slides entregadas:
-las apps y negocios seleccionados son la fuente, nunca los nombres de archivos
-ni los captions de las fotos de fondo. Los hooks y textos de las imágenes siguen
-su selección propia; este sistema prepara el título, descripción y hashtags.
+Cada formato elige sus textos para publicar del catálogo que le corresponde.
+Los tipos con una cola de variantes siguen recorriendo sus títulos y
+descripciones asociados. Las plantillas de vídeo R2 entregan la descripción y
+hasta cinco hashtags de su catálogo, sin título.
 
 Los títulos tienen un máximo de 90 caracteres, incluidos espacios y signos de
-puntuación, en todas las marcas y formatos, también las plantillas y los lotes.
-El redactor debe escribirlos completos dentro del límite; la validación rechaza
-los que lo superan. Los títulos predefinidos antiguos tienen además una protección
-que los acorta por palabras antes de enviarlos.
-
-Por cada tres publicaciones de una marca hay una sin descripción, una breve
-(hasta 220 caracteres) y otra de hasta 550 caracteres. El orden cambia entre
-grupos y evita dos publicaciones sin descripción seguidas. Sin descripción se
-envían título y hashtags, además del hook independiente cuando corresponda.
-
-El historial conserva las últimas 120 publicaciones por marca e idioma, con
-selección y escritura atómicas. Rechaza títulos y descripciones muy parecidos y
-varía los conjuntos de hashtags, sin contar un cambio de orden como novedad.
-Dropradar mantiene `#dropshipping`, ParkEz mantiene `#coches` y GoGraduate mantiene
-`#estudiantes`; cada marca conserva además su hashtag. El nombre público de
-GoGraduate se normaliza a `gograduate.io`. Los demás hashtags dependen del tema.
-
-Con `FAL_KEY`, el redactor usa Gemini 2.5 Flash mediante el
-[endpoint de texto de fal](https://fal.ai/models/openrouter/router), con memoria
-reciente y validación local de contenido, cifras, longitud y repeticiones. Si no
-hay clave o el proveedor falla, utiliza variantes locales relacionadas con las
-slides, sin bloquear la entrega. Las llamadas de red se hacen fuera del bloqueo
-del historial. Los errores de generación no consumen esta rotación.
-
-Las antiguas colas de copy se conservan por compatibilidad; el texto de
-publicación definitivo se elige en este paso común. También se aplica a las
-plantillas R2, que ahora incluyen un título.
+puntuación. Los títulos predefinidos que superan el límite se acortan por
+palabras antes de enviarlos.
 
 El tipo 3 de Dropradar excluye los fondos rosas, amarillo y salmón de su rotación
 y conserva 16 fondos elegibles. Las colas antiguas descartan esos fondos
@@ -666,7 +640,6 @@ a la vez y lista las ultimas imagenes del prefijo seleccionado con preview.
 - `data/state/recent_scripts.json` — última firma generada por (tipo, idioma)
 - `data/state/script_history.json` — historial acotado de firmas
 - `data/state/jobs_log.json` — histórico de jobs
-- `data/state/publication_copy_history.json` — formatos, títulos, descripciones y hashtags recientes por marca e idioma
 - `data/state/type4_image_queue.json` — rotación de las imágenes limpias R2 del Tipo 4 - Consejos
 - `data/state/type5_business_queue.json` — rotación de las parejas de negocios del Tipo 5
 - `data/state/type5_social_queue.json` — rotación de los 12 títulos y descripciones del Tipo 5
