@@ -263,6 +263,17 @@ ADVICE_EXTERNAL_PHRASES: dict[Language, str] = {
     ),
 }
 
+ADVICE_EXTERNAL_HOOKS: dict[Language, tuple[str, ...]] = {
+    Language.ES: (
+        ADVICE_EXTERNAL_PHRASES[Language.ES],
+        "Errores comunes que veo en dropshippers principiantes",
+    ),
+    Language.EN: (
+        ADVICE_EXTERNAL_PHRASES[Language.EN],
+        "Common mistakes I see in beginner dropshippers",
+    ),
+}
+
 ADVICE_SOCIAL_TITLES: dict[Language, tuple[tuple[str, ...], ...]] = {
     Language.ES: (
         (
@@ -1087,6 +1098,7 @@ ADVICE_ILLUSTRATED_TITLES: dict[Language, tuple[str, str]] = {
 ADVICE_ROTATION_CYCLE_LENGTH = lcm(
     2 * ADVICE_VISUAL_CYCLE_LENGTH,
     ADVICE_SOCIAL_CYCLE_LENGTH,
+    *(len(hooks) for hooks in ADVICE_EXTERNAL_HOOKS.values()),
 )
 
 

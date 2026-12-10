@@ -733,7 +733,7 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
             "un dropshipper millonario me contó la regla número #1 para vender fácilmente"
         )
         assert english.social_copy.hook == (
-            "A millionaire dropshipper told me rule number #1 for selling easily"
+            "Common mistakes I see in beginner dropshippers"
         )
         assert spanish.social_copy.description
         assert len(spanish.social_copy.description) >= 1500
@@ -751,11 +751,11 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
         assert service.state.peek_next_type_4_image_id(
             ["etag:a:100", "etag:b:110"]
         ) == ("etag:a:100", True)
-        # Every Type 4 delivery keeps the single catalog hook, also after a restart.
+        # The hook alternation survives a new StateStore and crosses languages.
         service.state = StateStore(settings.state_dir)
         for expected_hook in (
             "un dropshipper millonario me contó la regla número #1 para vender fácilmente",
-            "un dropshipper millonario me contó la regla número #1 para vender fácilmente",
+            "Errores comunes que veo en dropshippers principiantes",
         ):
             result = service.create_video(
                 VideoRequest(

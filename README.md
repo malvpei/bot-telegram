@@ -241,8 +241,11 @@ Incluye 39 pares de título y
 descripción por idioma, vinculados a los consejos de cada guion. Cada guion
 recorre sus propios textos antes de repetirlos, también al reiniciar el ciclo
 general. Cada entrega incluye fuera de
-la imagen la frase de apertura correspondiente al idioma, siempre la de vender
-fácilmente (la alternativa «30k al mes» se retiró el 10 dic 2026). Como segunda
+la imagen la frase de apertura correspondiente al idioma. Alterna el hook de
+vender fácilmente con «Errores comunes que veo en dropshippers principiantes»
+(en inglés, «Common mistakes I see in beginner dropshippers»), usando la
+rotación guardada y avanzando solo tras una generación correcta. La alternativa
+«30k al mes» se retiró el 10 dic 2026. Como segunda
 imagen, una foto limpia del prefijo R2 configurado por
 `R2_TYPE_4_IMAGE_PREFIX` (`4` por defecto). Las fotos R2 recorren una cola
 cíclica propia y solo avanzan cuando la entrega se genera correctamente.

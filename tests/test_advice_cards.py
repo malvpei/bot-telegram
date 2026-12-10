@@ -2,6 +2,7 @@ from collections import defaultdict
 
 from app.advice_cards import (
     ADVICE_BACKGROUNDS,
+    ADVICE_EXTERNAL_HOOKS,
     ADVICE_EXTERNAL_PHRASES,
     ADVICE_PACKS,
     ADVICE_ROTATION_CYCLE_LENGTH,
@@ -120,6 +121,15 @@ def test_advice_external_phrases_match_requested_copy():
     assert ADVICE_EXTERNAL_PHRASES[Language.ES] == (
         "un dropshipper millonario me contó la regla número #1 para vender fácilmente"
     )
+    assert ADVICE_EXTERNAL_HOOKS[Language.ES] == (
+        ADVICE_EXTERNAL_PHRASES[Language.ES],
+        "Errores comunes que veo en dropshippers principiantes",
+    )
+    assert ADVICE_EXTERNAL_HOOKS[Language.EN] == (
+        ADVICE_EXTERNAL_PHRASES[Language.EN],
+        "Common mistakes I see in beginner dropshippers",
+    )
+    assert ADVICE_ROTATION_CYCLE_LENGTH % len(ADVICE_EXTERNAL_HOOKS[Language.ES]) == 0
 
 
 def test_advice_social_copy_has_description_and_related_hashtags():
