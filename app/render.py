@@ -865,7 +865,7 @@ class VideoRenderer:
         selected_heights: list[int] = []
         for font_size in range(
             self._scaled_text_size(ADVICE_FLAT_TEXT_SIZE, minimum=20),
-            self._scaled_text_size(ADVICE_FLAT_MIN_TEXT_SIZE, minimum=16) - 1,
+            self._scaled_text_size(ADVICE_FLAT_MIN_TEXT_SIZE, minimum=12) - 1,
             -2,
         ):
             title_font = self._load_advice_font(
@@ -873,7 +873,7 @@ class VideoRenderer:
                 weight=ADVICE_FLAT_TITLE_WEIGHT,
             )
             body_font = self._load_advice_font(
-                size=max(16, int(round(font_size * 0.88))),
+                size=max(10, int(round(font_size * 0.88))),
                 weight=400,
             )
             emoji_space = self._advice_flat_emoji_space(font_size, width)
@@ -1888,14 +1888,12 @@ class VideoRenderer:
         card_left = side_margin
         card_right = width - side_margin
         radius = _scale_x(ADVICE_ILLUSTRATED_CARD_RADIUS, width)
-        shared_fonts = None
-        if len(tips) > 4:
-            shared_fonts = self._fit_illustrated_advice_fonts(
-                tips,
-                card_right - card_left - _scale_x(355, width),
-                card_height,
-                draw,
-            )
+        text_left = card_left + _scale_x(315, width)
+        text_right = card_right - _scale_x(40, width)
+        text_width = max(1, text_right - text_left)
+        title_font, body_font = self._fit_illustrated_advice_fonts(
+            tips, text_width, card_height, draw,
+        )
 
         for index, tip in enumerate(tips, start=1):
             top = cards_top + (index - 1) * (card_height + card_gap)
@@ -1963,18 +1961,6 @@ class VideoRenderer:
             if not icon_drawn:
                 self._draw_advice_icon(image, icon_center, icon_size, index)
 
-            text_left = card_left + _scale_x(315, width)
-            text_right = card_right - _scale_x(40, width)
-            text_width = max(1, text_right - text_left)
-            if shared_fonts is not None:
-                title_font, body_font = shared_fonts
-            else:
-                title_font = self._load_advice_font(
-                    size=self._scaled_text_size(40, minimum=20), weight=600,
-                )
-                body_font = self._load_advice_font(
-                    size=self._scaled_text_size(29, minimum=17), weight=400,
-                )
             title_lines = self._wrap_text(
                 self._advice_display_title(tip.title),
                 title_font,
@@ -2064,7 +2050,7 @@ class VideoRenderer:
         card_height: int,
         draw: ImageDraw.ImageDraw,
     ) -> tuple[ImageFont.ImageFont, ImageFont.ImageFont]:
-        """Fit five cards with one shared Inter hierarchy, without cropping copy."""
+        """Fit every card using the same Inter font sizes."""
         width, height = self.settings.width, self.settings.height
         text_room = card_height - 2 * _scale_y(24, height)
         text_gap = _scale_y(20, height) + max(2, _scale_y(3, height))
@@ -2092,7 +2078,7 @@ class VideoRenderer:
                     break
             if fits:
                 return title_font, body_font
-        raise ValueError("Los cinco consejos no caben completos en las tarjetas.")
+        raise ValueError("Los consejos no caben completos en las tarjetas.")
 
     def _render_brown_advice_card(
         self,

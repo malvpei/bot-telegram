@@ -2,7 +2,7 @@ from collections import defaultdict
 
 from app.advice_cards import (
     ADVICE_BACKGROUNDS,
-    ADVICE_EXTERNAL_HOOKS,
+    ADVICE_DROPRADAR_TIP_BODY,
     ADVICE_EXTERNAL_PHRASES,
     ADVICE_PACKS,
     ADVICE_ROTATION_CYCLE_LENGTH,
@@ -17,15 +17,15 @@ from app.advice_cards import (
 from app.models import Language, SocialCopy
 
 
-def test_advice_packs_are_bilingual_and_promote_dropradar_winning_products():
+def test_advice_packs_use_the_localized_dropradar_tip():
     assert len(ADVICE_PACKS[Language.ES]) == 4
     assert len(ADVICE_PACKS[Language.EN]) == 4
-    for packs in ADVICE_PACKS.values():
+    assert "producto ganador garantizado en tiempo real" in ADVICE_DROPRADAR_TIP_BODY[Language.ES]
+    assert "guaranteed winning product in real time" in ADVICE_DROPRADAR_TIP_BODY[Language.EN]
+    for language, packs in ADVICE_PACKS.items():
         for tips in packs:
             assert len(tips) == 4
-            final_body = tips[-1].body.lower()
-            assert "dropradar" in final_body
-            assert any(term in final_body for term in ("ganador", "winner", "winning"))
+            assert tips[-1].body == ADVICE_DROPRADAR_TIP_BODY[language]
 
 
 def test_every_type_4_pack_recommends_chatgpt_for_order_operations():
@@ -121,15 +121,6 @@ def test_advice_external_phrases_match_requested_copy():
     assert ADVICE_EXTERNAL_PHRASES[Language.ES] == (
         "un dropshipper millonario me contó la regla número #1 para vender fácilmente"
     )
-    assert ADVICE_EXTERNAL_HOOKS[Language.ES] == (
-        ADVICE_EXTERNAL_PHRASES[Language.ES],
-        "Errores comunes que veo en dropshippers principiantes",
-    )
-    assert ADVICE_EXTERNAL_HOOKS[Language.EN] == (
-        ADVICE_EXTERNAL_PHRASES[Language.EN],
-        "Common mistakes I see in beginner dropshippers",
-    )
-    assert ADVICE_ROTATION_CYCLE_LENGTH % len(ADVICE_EXTERNAL_HOOKS[Language.ES]) == 0
 
 
 def test_advice_social_copy_has_description_and_related_hashtags():

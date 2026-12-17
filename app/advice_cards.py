@@ -29,6 +29,19 @@ ADVICE_BACKGROUNDS: tuple[AdviceBackground, ...] = (
     AdviceBackground.BROWN,
 )
 
+ADVICE_DROPRADAR_TIP_BODY: dict[Language, str] = {
+    Language.ES: (
+        "Deja de perder dinero y tiempo con malos productos. Usa Dropradar para "
+        "encontrar un producto ganador garantizado en tiempo real. "
+        "Sin un buen producto, no haces nada."
+    ),
+    Language.EN: (
+        "Stop wasting time and money on bad products. Use Dropradar to find "
+        "a guaranteed winning product in real time. "
+        "Without a good product, you won't get anywhere."
+    ),
+}
+
 ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
     Language.ES: (
         (
@@ -49,8 +62,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "encuentra ganadores antes de lanzar",
-                "usa Dropradar para encontrar productos ganadores ya validados y "
-                "empezar con una oportunidad mucho más segura.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.ES],
             ),
         ),
         (
@@ -71,8 +83,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "deja de elegir productos a ciegas",
-                "Dropradar encuentra productos ganadores validados para que empieces "
-                "con una oportunidad más segura.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.ES],
             ),
         ),
         (
@@ -93,8 +104,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "encuentra productos que ya venden",
-                "usa Dropradar para detectar productos ganadores antes de perder "
-                "tiempo copiando a otras tiendas.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.ES],
             ),
         ),
         (
@@ -115,8 +125,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "elige un producto ganador",
-                "Dropradar te ayuda a encontrar productos ganadores validados antes "
-                "de invertir en anuncios.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.ES],
             ),
         ),
     ),
@@ -139,8 +148,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "find winners before launching",
-                "use Dropradar to find validated winning products and start with a "
-                "much safer opportunity.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.EN],
             ),
         ),
         (
@@ -161,8 +169,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "stop picking products blindly",
-                "Dropradar finds validated winning products so you can start with a "
-                "stronger opportunity.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.EN],
             ),
         ),
         (
@@ -183,8 +190,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "find products already selling",
-                "use Dropradar to spot validated winners before wasting time copying "
-                "other stores.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.EN],
             ),
         ),
         (
@@ -205,8 +211,7 @@ ADVICE_PACKS: dict[Language, tuple[tuple[AdviceTip, ...], ...]] = {
             ),
             AdviceTip(
                 "choose a validated winner",
-                "Dropradar helps you find validated winning products before you spend "
-                "on ads.",
+                ADVICE_DROPRADAR_TIP_BODY[Language.EN],
             ),
         ),
     ),
@@ -260,17 +265,6 @@ ADVICE_EXTERNAL_PHRASES: dict[Language, str] = {
     ),
     Language.EN: (
         "A millionaire dropshipper told me rule number #1 for selling easily"
-    ),
-}
-
-ADVICE_EXTERNAL_HOOKS: dict[Language, tuple[str, ...]] = {
-    Language.ES: (
-        ADVICE_EXTERNAL_PHRASES[Language.ES],
-        "Errores comunes que veo en dropshippers principiantes",
-    ),
-    Language.EN: (
-        ADVICE_EXTERNAL_PHRASES[Language.EN],
-        "Common mistakes I see in beginner dropshippers",
     ),
 }
 
@@ -1098,7 +1092,6 @@ ADVICE_ILLUSTRATED_TITLES: dict[Language, tuple[str, str]] = {
 ADVICE_ROTATION_CYCLE_LENGTH = lcm(
     2 * ADVICE_VISUAL_CYCLE_LENGTH,
     ADVICE_SOCIAL_CYCLE_LENGTH,
-    *(len(hooks) for hooks in ADVICE_EXTERNAL_HOOKS.values()),
 )
 
 

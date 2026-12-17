@@ -98,6 +98,30 @@ def test_type_4_flat_advice_cards_use_tiktok_safe_vertical_area():
     assert rows.max() <= 1400
 
 
+def test_type_4_dropradar_tip_is_drawn_completely_in_small_cards(monkeypatch):
+    renderer = VideoRenderer(replace(get_settings(), width=360, height=640))
+    tips = ADVICE_PACKS[Language.ES][0]
+    original_draw = renderer._draw_advice_text
+    drawn: list[tuple[str, tuple[int, int, int, int]]] = []
+
+    def record_text(draw, position, text, *, font, **kwargs):
+        bounds = draw.textbbox(
+            position, text, font=font, stroke_width=kwargs.get("stroke_width", 0),
+        )
+        drawn.append((text, bounds))
+        original_draw(draw, position, text, font=font, **kwargs)
+
+    monkeypatch.setattr(renderer, "_draw_advice_text", record_text)
+    for background in (AdviceBackground.BLACK, AdviceBackground.ILLUSTRATED):
+        drawn.clear()
+        renderer.render_advice_card(tips, Language.ES, background)
+        assert " ".join(line for line, _ in drawn).endswith(tips[-1].body)
+        assert all(
+            0 <= x0 < x1 <= 360 and 0 <= y0 < y1 <= 640
+            for _, (x0, y0, x1, y1) in drawn
+        )
+
+
 def test_type_4_flat_advice_title_reserves_room_for_emoji():
     renderer = VideoRenderer(replace(get_settings(), width=360, height=640))
     image = Image.new("RGBA", (360, 640), (255, 255, 255, 255))

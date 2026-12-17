@@ -733,7 +733,7 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
             "un dropshipper millonario me contó la regla número #1 para vender fácilmente"
         )
         assert english.social_copy.hook == (
-            "Common mistakes I see in beginner dropshippers"
+            "A millionaire dropshipper told me rule number #1 for selling easily"
         )
         assert spanish.social_copy.description
         assert len(spanish.social_copy.description) >= 1500
@@ -746,23 +746,24 @@ def test_advice_type_4_needs_no_accounts_and_rotates_background_and_copy():
             "#shopify",
             "#dropradar",
         ]
-        assert "Dropradar" in english.preview_text
+        assert spanish.preview_text.endswith("Sin un buen producto, no haces nada.")
+        assert english.preview_text.endswith("Without a good product, you won't get anywhere.")
         assert service.state.get_type_4_advice_phase(cycle_length=12) == 2
         assert service.state.peek_next_type_4_image_id(
             ["etag:a:100", "etag:b:110"]
         ) == ("etag:a:100", True)
-        # The hook alternation survives a new StateStore and crosses languages.
+        # A saved rotation phase changes the design and copy, but the hook stays fixed.
         service.state = StateStore(settings.state_dir)
-        for expected_hook in (
-            "un dropshipper millonario me contó la regla número #1 para vender fácilmente",
-            "Errores comunes que veo en dropshippers principiantes",
+        for language, expected_hook in (
+            (Language.EN, english.social_copy.hook),
+            (Language.ES, spanish.social_copy.hook),
         ):
             result = service.create_video(
                 VideoRequest(
                     chat_id=1,
                     user_id=10,
                     video_type=VideoType.ADVICE,
-                    language=Language.ES,
+                    language=language,
                     account_inputs=[],
                 )
             )
