@@ -9,13 +9,27 @@ from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
-from flask import Flask, Response, redirect, render_template_string, request, url_for
+from flask import (
+    Flask,
+    Response,
+    redirect,
+    render_template_string,
+    request,
+    send_file,
+    url_for,
+)
 from PIL import Image, UnidentifiedImageError
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
 from app.config import Settings, get_settings
 from app.r2_storage import R2_IMAGE_EXTENSIONS, R2Object, R2StorageClient
+from app.tiktok_drafts import (
+    CALLBACK_PATH as TIKTOK_CALLBACK_PATH,
+    MEDIA_PATH as TIKTOK_MEDIA_PATH,
+    TikTokDraftError,
+    TikTokDrafts,
+)
 
 try:  # pragma: no cover - depends on optional binary support at runtime.
     import pillow_heif
@@ -36,6 +50,8 @@ class UploadSiteError(ValueError):
 def create_upload_app(
     settings: Settings | None = None,
     storage_client: R2StorageClient | None = None,
+    *,
+    tiktok_only: bool = False,
 ) -> Flask:
     settings = settings or get_settings()
     storage = storage_client or R2StorageClient(settings)
@@ -46,6 +62,13 @@ def create_upload_app(
 
     @app.before_request
     def require_basic_auth():
+        if request.path.startswith("/tiktok/"):
+            # TikTok descarga las fotos y devuelve la autorizacion sin
+            # credenciales; esas rutas se protegen solas (ver mas abajo).
+            return None
+        if tiktok_only:
+            # La web de subida esta apagada: solo responden las rutas de TikTok.
+            return Response("No encontrado", 404)
         if not settings.upload_site_password:
             return None
         auth = request.authorization
@@ -141,12 +164,85 @@ def create_upload_app(
             headers={"Cache-Control": "private, max-age=120"},
         )
 
+    _register_tiktok_routes(app, settings)
     return app
 
 
-def run_upload_site(settings: Settings | None = None) -> None:
+def _register_tiktok_routes(app: Flask, settings: Settings) -> None:
+    """Rutas publicas que necesita TikTok para los borradores de carruseles.
+
+    Solo existen con ``TIKTOK_DRAFTS_ENABLED``. Las fotos viven en carpetas de
+    nombre al azar que caducan a los pocos dias, y la autorizacion exige el
+    codigo de un solo uso que el bot entrego con ``/tiktok``.
+    """
+    drafts = TikTokDrafts(settings)
+
+    def not_found() -> Response:
+        return Response("No encontrado", 404)
+
+    @app.get(f"{TIKTOK_MEDIA_PATH}/<folder>/<filename>")
+    def tiktok_media(folder: str, filename: str):
+        if not drafts.enabled:
+            return not_found()
+        path = drafts.resolve_media_file(folder, filename)
+        if path is None:
+            return not_found()
+        return send_file(path, mimetype="image/jpeg", max_age=3600)
+
+    @app.get(f"{TIKTOK_MEDIA_PATH}/<filename>")
+    def tiktok_signature(filename: str):
+        signature = drafts.signature_file() if drafts.enabled else None
+        if signature is None or not hmac.compare_digest(filename, signature[0]):
+            return not_found()
+        return Response(signature[1], mimetype="text/plain")
+
+    @app.get(TIKTOK_CALLBACK_PATH)
+    @app.get(f"{TIKTOK_CALLBACK_PATH}/")
+    def tiktok_callback():
+        if not drafts.enabled:
+            return not_found()
+        if request.args.get("error"):
+            return _tiktok_page(
+                "TikTok no ha dado el permiso. Puedes cerrar esta pestana y "
+                "pedir otro enlace con /tiktok.",
+                400,
+            )
+        try:
+            account = drafts.complete_connection(
+                request.args.get("state", ""),
+                request.args.get("code", ""),
+            )
+        except TikTokDraftError as error:
+            LOGGER.warning("TikTok connection failed: %s", error)
+            return _tiktok_page(str(error), 400)
+        name = account.get("display_name") or drafts.account_label
+        return _tiktok_page(
+            f"Cuenta de TikTok conectada ({name}). Ya puedes cerrar esta pestana."
+        )
+
+
+def _tiktok_page(text: str, status: int = 200) -> Response:
+    return Response(
+        render_template_string(
+            '<!doctype html><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            "<title>Borradores de TikTok</title>"
+            '<body style="font:20px system-ui;padding:48px;max-width:640px">'
+            "{{ text }}</body>",
+            text=text,
+        ),
+        status,
+        mimetype="text/html",
+    )
+
+
+def run_upload_site(
+    settings: Settings | None = None,
+    *,
+    tiktok_only: bool = False,
+) -> None:
     settings = settings or get_settings()
-    app = create_upload_app(settings)
+    app = create_upload_app(settings, tiktok_only=tiktok_only)
     app.run(
         host=settings.upload_site_host,
         port=settings.upload_site_port,
@@ -155,11 +251,15 @@ def run_upload_site(settings: Settings | None = None) -> None:
     )
 
 
-def start_upload_site_thread(settings: Settings | None = None) -> Thread:
+def start_upload_site_thread(
+    settings: Settings | None = None,
+    *,
+    tiktok_only: bool = False,
+) -> Thread:
     settings = settings or get_settings()
     thread = Thread(
         target=run_upload_site,
-        kwargs={"settings": settings},
+        kwargs={"settings": settings, "tiktok_only": tiktok_only},
         name="upload-site",
         daemon=True,
     )

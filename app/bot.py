@@ -62,6 +62,7 @@ from app.models import (
 )
 from app.service import VideoCreationService
 from app.state import BATCH_SCHEDULE_SCHEMA_VERSION, StateStore
+from app.tiktok_drafts import TikTokDraftError, TikTokDrafts
 
 
 (
@@ -257,6 +258,7 @@ def run_bot() -> None:
     application.add_handler(CommandHandler("schedule", schedule_command))
     application.add_handler(CommandHandler("programar", schedule_command))
     application.add_handler(CommandHandler("batch_reset", batch_reset_command))
+    application.add_handler(CommandHandler("tiktok", tiktok_command))
     application.add_handler(wizard_handler)
     application.add_handler(CallbackQueryHandler(_authorized_callback(template_video_button), pattern=TEMPLATE_VIDEO_CALLBACK_PATTERN))
     application.add_handler(CallbackQueryHandler(_authorized_callback(regenerate_choice), pattern=r"^regen:(?:accept|skip_account|cancel)$"))
@@ -578,6 +580,330 @@ async def _run_batch(
         if not failures:
             summary += " La rotacion queda preparada para el siguiente lote."
         await _edit_batch_status(status_message, summary)
+        if scheduled_slot:
+            # Solo las tandas automaticas llevan la historia para TikTok; un
+            # /batch manual no envia nada a ninguna cuenta.
+            await _send_scheduled_tiktok_story(
+                application,
+                chat_id=chat_id,
+                user_id=user_id,
+                scheduled_slot=scheduled_slot,
+            )
+
+
+def _tiktok_drafts() -> TikTokDrafts:
+    return TikTokDrafts(get_settings())
+
+
+def _tiktok_story_language() -> Language:
+    try:
+        return Language(get_settings().tiktok_draft_language)
+    except ValueError:
+        return Language.ES
+
+
+async def tiktok_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await _ensure_admin(update):
+        return
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if message is None or chat is None or user is None:
+        return
+
+    drafts = _tiktok_drafts()
+    values = [str(value).strip().lower() for value in (context.args or [])]
+    action = values[0] if values else ""
+    if action in {"desconectar", "disconnect", "olvidar"}:
+        forgotten = await asyncio.to_thread(drafts.disconnect)
+        await message.reply_text(
+            "Cuenta de TikTok olvidada. El bot ya no puede enviarle borradores."
+            if forgotten
+            else "No habia ninguna cuenta de TikTok conectada."
+        )
+        return
+    if action in {"probar", "prueba", "test", "ahora"}:
+        missing = drafts.missing_configuration()
+        if missing or not await asyncio.to_thread(drafts.is_connected):
+            await message.reply_text(_format_tiktok_status(drafts))
+            return
+        lock = _batch_lock(context.application)
+        queue_line = " Hay un lote activo; ira despues." if lock.locked() else ""
+        await message.reply_text(
+            f"Preparo una historia tipo 1 de prueba para {drafts.account_label}."
+            f"{queue_line}"
+        )
+        context.application.create_task(
+            _run_tiktok_story_test(
+                context.application,
+                chat_id=chat.id,
+                user_id=user.id,
+            ),
+            update=update,
+            name=f"tiktok-test-{uuid4().hex[:8]}",
+        )
+        return
+    if action:
+        await message.reply_text(
+            "Uso: /tiktok (estado y enlace para conectar), /tiktok probar, "
+            "/tiktok desconectar"
+        )
+        return
+    await message.reply_text(
+        await asyncio.to_thread(_format_tiktok_status, drafts, with_link=True),
+        disable_web_page_preview=True,
+    )
+
+
+def _format_tiktok_status(drafts: TikTokDrafts, *, with_link: bool = False) -> str:
+    label = drafts.account_label
+    lines = [f"Borradores de TikTok ({label})"]
+    missing = drafts.missing_configuration()
+    if missing:
+        lines.append("Desactivados. Falta en el servidor: " + ", ".join(missing))
+        return "\n".join(lines)
+
+    account = drafts.account_summary()
+    if account:
+        name = account.get("display_name") or label
+        until = account.get("valid_until")
+        lines.append(
+            f"Cuenta conectada: {name}"
+            + (f" (permiso hasta {until}, se renueva solo)" if until else "")
+        )
+    else:
+        lines.append("Cuenta sin conectar.")
+    timezone = _load_batch_timezone(get_settings().batch_timezone)
+    today = datetime.now(timezone).date().isoformat()
+    lines.append(
+        f"Hoy: {drafts.sent_on(today)}/{get_settings().tiktok_drafts_per_day} "
+        "historias enviadas. Sale una al final de cada lote automatico."
+    )
+    last = drafts.last_result()
+    if last:
+        detail = f" ({last['detail']})" if last.get("detail") else ""
+        lines.append(f"Ultimo envio: {last.get('status', '-')}{detail}")
+    if with_link:
+        try:
+            link = drafts.connect_url()
+        except TikTokDraftError as error:
+            lines.append(str(error))
+        else:
+            lines.append(
+                f"\nPara conectar {label} (o cambiar de cuenta), abre este enlace "
+                "en un navegador donde esa cuenta de TikTok tenga la sesion "
+                f"iniciada. Caduca en 15 minutos:\n{link}"
+            )
+        lines.append("\nProbar ahora: /tiktok probar")
+    return "\n".join(lines)
+
+
+async def _run_tiktok_story_test(
+    application: Application,
+    *,
+    chat_id: int,
+    user_id: int,
+) -> None:
+    drafts = _tiktok_drafts()
+    async with _batch_lock(application):
+        try:
+            draft = await _create_and_send_tiktok_story(
+                application,
+                chat_id=chat_id,
+                user_id=user_id,
+                drafts=drafts,
+            )
+        except Exception as error:
+            LOGGER.exception("TikTok test story failed")
+            await asyncio.to_thread(
+                drafts.finish_slot, None, status="failed", detail=str(error)
+            )
+            await _send_message(
+                application,
+                chat_id,
+                f"No pude preparar la historia de prueba para TikTok: {error}",
+            )
+            return
+        await asyncio.to_thread(
+            drafts.finish_slot,
+            None,
+            status=draft.status if draft else "failed",
+            publish_id=draft.publish_id if draft else "",
+        )
+
+
+async def _send_scheduled_tiktok_story(
+    application: Application,
+    *,
+    chat_id: int,
+    user_id: int,
+    scheduled_slot: str,
+) -> None:
+    """Historia tipo 1 extra de cada lote automatico, como borrador de TikTok.
+
+    Nunca interrumpe el lote: cualquier fallo se cuenta en Telegram y la
+    historia se entrega alli para subirla a mano.
+    """
+    try:
+        if not get_settings().tiktok_drafts_enabled:
+            return
+        drafts = _tiktok_drafts()
+        missing = drafts.missing_configuration()
+        if missing or not await asyncio.to_thread(drafts.is_connected):
+            await _send_message(
+                application,
+                chat_id,
+                "TikTok: no envio la historia a "
+                f"{drafts.account_label} porque "
+                + (
+                    "falta configurar " + ", ".join(missing)
+                    if missing
+                    else "no hay cuenta conectada. Usa /tiktok"
+                )
+                + ".",
+            )
+            return
+        claimed, reason = await asyncio.to_thread(
+            drafts.claim_slot,
+            scheduled_slot,
+            day=scheduled_slot.split("|", 1)[0],
+        )
+        if not claimed:
+            LOGGER.info("TikTok story skipped for %s: %s", scheduled_slot, reason)
+            return
+    except Exception:
+        LOGGER.exception("Could not prepare the scheduled TikTok story")
+        return
+
+    try:
+        draft = await _create_and_send_tiktok_story(
+            application,
+            chat_id=chat_id,
+            user_id=user_id,
+            drafts=drafts,
+        )
+    except Exception as error:
+        LOGGER.exception("Scheduled TikTok story failed for %s", scheduled_slot)
+        await asyncio.to_thread(
+            drafts.finish_slot, scheduled_slot, status="failed", detail=str(error)
+        )
+        try:
+            await _send_message(
+                application,
+                chat_id,
+                f"No pude preparar la historia para TikTok: {error}",
+            )
+        except TelegramError:
+            LOGGER.exception("Could not report the TikTok story failure")
+        return
+    await asyncio.to_thread(
+        drafts.finish_slot,
+        scheduled_slot,
+        status=draft.status if draft else "failed",
+        publish_id=draft.publish_id if draft else "",
+        detail="" if draft else "TikTok no acepto el borrador; entregada en Telegram",
+    )
+
+
+async def _create_and_send_tiktok_story(
+    application: Application,
+    *,
+    chat_id: int,
+    user_id: int,
+    drafts: TikTokDrafts,
+):
+    """Crea una historia tipo 1 como las del lote y la deja en TikTok.
+
+    Devuelve el resultado del borrador, o ``None`` si TikTok no lo acepto y la
+    historia se entrego completa en Telegram.
+    """
+    settings = get_settings()
+    language = _tiktok_story_language()
+    accounts = _load_accounts_by_gender(settings).get(VideoGender.MALE, [])
+    if not accounts:
+        account_file = _accounts_path_for_gender(settings, VideoGender.MALE)
+        raise ValueError(f"No hay cuentas disponibles en {account_file.name}.")
+    request = VideoRequest(
+        chat_id=chat_id,
+        user_id=user_id,
+        video_type=VideoType.TYPE_1,
+        language=language,
+        account_inputs=list(accounts),
+        gender=VideoGender.MALE,
+    )
+    service: VideoCreationService = application.bot_data["service"]
+    result = await asyncio.to_thread(service.create_video, request)
+    label = drafts.account_label
+    await _send_message(
+        application,
+        chat_id,
+        f"Historia tipo 1 {result.language.value.upper()} para TikTok ({label}).\n"
+        f"Cuenta elegida: @{result.chosen_account}",
+    )
+    paths = [
+        slide.media.local_path
+        for slide in result.slides
+        if slide.media.local_path.exists()
+    ]
+    description = " ".join(
+        part
+        for part in (
+            result.social_copy.description.strip(),
+            result.social_copy.hashtag_line.strip(),
+        )
+        if part
+    )
+    try:
+        draft = await asyncio.to_thread(
+            drafts.publish_slides,
+            paths,
+            title=result.social_copy.title,
+            description=description,
+        )
+    except TikTokDraftError as error:
+        LOGGER.warning("TikTok did not accept the draft: %s", error)
+        await _send_message(
+            application,
+            chat_id,
+            f"TikTok no acepto el borrador: {error}.\n"
+            "Te dejo la historia aqui para subirla a mano.",
+        )
+        for text in result.social_copy.messages:
+            await _send_message(application, chat_id, text)
+        await _send_slides_text_then_image(
+            application,
+            chat_id,
+            result.slides,
+            video_type=result.video_type,
+            separate_slide_text=result.separate_slide_text,
+        )
+        return None
+
+    # La portada va limpia, igual que en el album de Telegram: el gancho se
+    # escribe a mano en TikTok, asi que se sigue entregando como texto.
+    for slide in result.slides:
+        if slide.role == SlideRole.HOOK and slide.text.strip():
+            await _send_message(application, chat_id, slide.text)
+    for text in result.social_copy.messages:
+        await _send_message(application, chat_id, text)
+    if draft.delivered:
+        closing = (
+            f"Borrador en TikTok ({label}): {draft.photos} fotos. Abrelo desde los "
+            "avisos de la aplicacion, escribe el gancho en la primera foto y publicalo."
+        )
+    else:
+        closing = (
+            f"TikTok ha aceptado las {draft.photos} fotos para {label} y las esta "
+            "descargando; el borrador puede tardar unos minutos en aparecer."
+        )
+    await _send_message(application, chat_id, closing)
+    if result.pool_low_stock:
+        await _send_message(
+            application,
+            chat_id,
+            f"Aviso: quedan {result.pool_remaining} fotos disponibles en el pool.",
+        )
+    return draft
 
 
 async def _create_and_send_batch_tools_video(

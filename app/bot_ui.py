@@ -35,6 +35,7 @@ HELP_TEXT = (
     "/accounts, /accounts_women — ver cuentas\n"
     "/batch [cantidad] — crear un lote (5 por defecto)\n"
     "/schedule — consultar la programación (propietario)\n"
+    "/tiktok — borradores de TikTok (propietario)\n"
     "/my_id — ver tu ID\n"
     "/users, /add_user ID, /remove_user ID — accesos (propietario)\n"
     "/sync, /sync_women — actualizar la biblioteca (propietario)\n"

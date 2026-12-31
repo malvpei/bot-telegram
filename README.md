@@ -204,6 +204,7 @@ el bot.
 /g            — abre el menú de GoGraduate (Tipo 1: consejos para estudiantes)
 /wizard       — alias de /create
 /cancel       — cancela la selección actual (no interrumpe una generación iniciada)
+/tiktok       — borradores de TikTok: estado, enlace para conectar la cuenta, probar (propietario)
 ```
 
 ### Navegación por botones
@@ -619,6 +620,49 @@ python -m app.upload_site
 
 La web acepta JPG, PNG, WEBP, HEIC, HEIF y AVIF, permite subir varias imagenes
 a la vez y lista las ultimas imagenes del prefijo seleccionado con preview.
+
+### Borradores de TikTok
+
+Opcional y apagado por defecto (`TIKTOK_DRAFTS_ENABLED=false`). Al activarlo,
+cada lote **automatico** (`/schedule`, por ejemplo 08:00 y 17:00) crea al
+terminar una historia tipo 1 mas y la deja como **borrador** en la bandeja de
+una cuenta de TikTok. `/batch` y los videos sueltos no envian nada a TikTok.
+
+- Nunca publica: usa el modo "Upload" de la Content Posting API
+  (`post_mode=MEDIA_UPLOAD`). El borrador se abre desde los avisos de la
+  aplicacion de TikTok, se escribe el gancho en la primera foto y se publica a
+  mano.
+- En Telegram siguen llegando el gancho, el titulo y la descripcion. Si TikTok
+  rechaza el envio, llega tambien el album completo con el motivo.
+- Tope: `TIKTOK_DRAFTS_PER_DAY` (2). Cada lote programado se atiende una sola
+  vez aunque el bot se reinicie.
+- La historia extra gasta fotos del pool como cualquier otra tipo 1.
+
+TikTok solo acepta fotos por direccion publica (JPEG, sin redirecciones), asi
+que la web del bot las sirve en `/tiktok/media/<carpeta al azar>/NN.jpg`
+durante `TIKTOK_MEDIA_RETENTION_DAYS` dias. Esas rutas y `/tiktok/callback`
+no piden la contrasena de la web de subida; el resto de la web la sigue
+pidiendo, y con `UPLOAD_SITE_ENABLED=false` solo responden las de TikTok.
+
+Puesta en marcha (una vez):
+
+1. Dar a la web del bot (puerto 8000) un dominio con https, por ejemplo en
+   Coolify, y ponerlo en `TIKTOK_PUBLIC_BASE_URL`.
+2. En developers.tiktok.com, en la aplicacion: anadir la plataforma Web, la
+   direccion de retorno de Login Kit `https://<dominio>/tiktok/callback` y los
+   permisos `user.info.basic` y `video.upload`.
+3. En "URL properties" de la aplicacion, verificar el dominio (registro DNS) o
+   el prefijo `https://<dominio>/tiktok/media/` (archivo de firma: su nombre y
+   su contenido van en `TIKTOK_SIGNATURE_FILE_NAME` y
+   `TIKTOK_SIGNATURE_FILE_CONTENT`, y el bot lo sirve en ese prefijo).
+4. Poner `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` y
+   `TIKTOK_DRAFTS_ENABLED=true` en el servidor y reiniciar el bot.
+5. En Telegram, el propietario envia `/tiktok` y abre el enlace en un
+   navegador donde la cuenta de TikTok tenga la sesion iniciada. `/tiktok
+   probar` envia una historia de prueba; `/tiktok desconectar` olvida la cuenta.
+
+El permiso de la cuenta queda en `data/state/tiktok_drafts.json` (secreto, se
+renueva solo; caduca si pasan 180 dias sin usarse).
 
 ## Salida
 

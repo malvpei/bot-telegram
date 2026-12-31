@@ -24,6 +24,10 @@ DEFAULT_UPLOAD_SITE_PORT = 8000
 DEFAULT_UPLOAD_SITE_USERNAME = "admin"
 DEFAULT_UPLOAD_SITE_PASSWORD = "pon_una_password"
 DEFAULT_UPLOAD_SITE_MAX_IMAGE_MB = 20
+DEFAULT_TIKTOK_ACCOUNT_LABEL = "manuel.drop"
+DEFAULT_TIKTOK_DRAFT_LANGUAGE = "es"
+DEFAULT_TIKTOK_DRAFTS_PER_DAY = 2
+DEFAULT_TIKTOK_MEDIA_RETENTION_DAYS = 3
 DEFAULT_IMAGE_PROVIDER = "fal"
 DEFAULT_FAL_MODEL = "openai/gpt-image-2/edit"
 DEFAULT_STORY_FAL_MODEL = "openai/gpt-image-2/edit"
@@ -204,6 +208,18 @@ class Settings:
     story_review_fal_model: str
     story_review_min_score: int
     story_image_max_attempts: int
+    # Borradores de carruseles en TikTok (ver app/tiktok_drafts.py). Llevan
+    # valor por defecto para que el resto del bot funcione sin configurarlos.
+    tiktok_drafts_enabled: bool = False
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    tiktok_public_base_url: str = ""
+    tiktok_account_label: str = DEFAULT_TIKTOK_ACCOUNT_LABEL
+    tiktok_draft_language: str = DEFAULT_TIKTOK_DRAFT_LANGUAGE
+    tiktok_drafts_per_day: int = DEFAULT_TIKTOK_DRAFTS_PER_DAY
+    tiktok_media_retention_days: int = DEFAULT_TIKTOK_MEDIA_RETENTION_DAYS
+    tiktok_signature_file_name: str = ""
+    tiktok_signature_file_content: str = ""
 
 
 @lru_cache(maxsize=1)
@@ -481,4 +497,41 @@ def get_settings() -> Settings:
                 ),
             ),
         ),
+        tiktok_drafts_enabled=_env_bool("TIKTOK_DRAFTS_ENABLED", False),
+        tiktok_client_key=os.getenv("TIKTOK_CLIENT_KEY", "").strip(),
+        tiktok_client_secret=os.getenv("TIKTOK_CLIENT_SECRET", "").strip(),
+        tiktok_public_base_url=os.getenv("TIKTOK_PUBLIC_BASE_URL", "")
+        .strip()
+        .rstrip("/"),
+        tiktok_account_label=os.getenv(
+            "TIKTOK_ACCOUNT_LABEL",
+            DEFAULT_TIKTOK_ACCOUNT_LABEL,
+        ).strip()
+        or DEFAULT_TIKTOK_ACCOUNT_LABEL,
+        tiktok_draft_language=(
+            os.getenv("TIKTOK_DRAFT_LANGUAGE", DEFAULT_TIKTOK_DRAFT_LANGUAGE)
+            .strip()
+            .lower()
+            or DEFAULT_TIKTOK_DRAFT_LANGUAGE
+        ),
+        tiktok_drafts_per_day=max(
+            1,
+            min(5, _env_int("TIKTOK_DRAFTS_PER_DAY", DEFAULT_TIKTOK_DRAFTS_PER_DAY)),
+        ),
+        tiktok_media_retention_days=max(
+            1,
+            min(
+                30,
+                _env_int(
+                    "TIKTOK_MEDIA_RETENTION_DAYS",
+                    DEFAULT_TIKTOK_MEDIA_RETENTION_DAYS,
+                ),
+            ),
+        ),
+        tiktok_signature_file_name=os.getenv(
+            "TIKTOK_SIGNATURE_FILE_NAME", ""
+        ).strip(),
+        tiktok_signature_file_content=os.getenv(
+            "TIKTOK_SIGNATURE_FILE_CONTENT", ""
+        ).strip(),
     )
