@@ -686,6 +686,26 @@ class TikTokDrafts:
 
         self.store.update(finish)
 
+    def remember_chat(self, chat_id: int, user_id: int) -> None:
+        """Guarda el chat del propietario: ahi llegan los avisos y el gancho."""
+        wanted = {"chat_id": int(chat_id), "user_id": int(user_id)}
+        if self.store.read().get("notify") == wanted:
+            return
+
+        def remember(data: dict[str, Any]) -> None:
+            data["notify"] = wanted
+
+        self.store.update(remember)
+
+    def notify_chat(self) -> tuple[int, int] | None:
+        notify = self.store.read().get("notify")
+        if not isinstance(notify, dict):
+            return None
+        try:
+            return int(notify["chat_id"]), int(notify["user_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
     def sent_on(self, day: str) -> int:
         slots = self.store.read().get("slots") or {}
         return sum(

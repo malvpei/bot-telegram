@@ -95,6 +95,9 @@ POOL_SUMMARY_ACCOUNT_DETAIL_LIMIT = 12
 POOL_SUMMARY_ERROR_DETAIL_LIMIT = 4
 ACCOUNT_AUDIT_DETAIL_LIMIT = 12
 BATCH_JOB_NAME_PREFIX = "scheduled-batch:"
+TIKTOK_JOB_NAME_PREFIX = "tiktok-story:"
+# Tras un reinicio, la historia de una hora recien pasada todavia se envia.
+TIKTOK_STORY_CATCH_UP_MINUTES = 60
 
 
 def _authorized_callback(callback):
@@ -280,6 +283,11 @@ async def _post_init(application: Application) -> None:
         _queue_missed_scheduled_batch(application)
     except Exception:
         LOGGER.exception("Could not restore the saved batch schedule")
+    try:
+        _replace_tiktok_story_jobs(application)
+        _queue_missed_tiktok_story(application)
+    except Exception:
+        LOGGER.exception("Could not schedule the TikTok stories")
 
 
 async def batch_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -580,15 +588,6 @@ async def _run_batch(
         if not failures:
             summary += " La rotacion queda preparada para el siguiente lote."
         await _edit_batch_status(status_message, summary)
-        if scheduled_slot:
-            # Solo las tandas automaticas llevan la historia para TikTok; un
-            # /batch manual no envia nada a ninguna cuenta.
-            await _send_scheduled_tiktok_story(
-                application,
-                chat_id=chat_id,
-                user_id=user_id,
-                scheduled_slot=scheduled_slot,
-            )
 
 
 def _tiktok_drafts() -> TikTokDrafts:
@@ -612,6 +611,11 @@ async def tiktok_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     drafts = _tiktok_drafts()
+    try:
+        # Las historias diarias avisan en el chat donde el propietario usa /tiktok.
+        await asyncio.to_thread(drafts.remember_chat, chat.id, user.id)
+    except Exception:
+        LOGGER.exception("Could not remember the chat for the TikTok notices")
     values = [str(value).strip().lower() for value in (context.args or [])]
     action = values[0] if values else ""
     if action in {"desconectar", "disconnect", "olvidar"}:
@@ -677,7 +681,9 @@ def _format_tiktok_status(drafts: TikTokDrafts, *, with_link: bool = False) -> s
     today = datetime.now(timezone).date().isoformat()
     lines.append(
         f"Hoy: {drafts.sent_on(today)}/{get_settings().tiktok_drafts_per_day} "
-        "historias enviadas. Sale una al final de cada lote automatico."
+        "historias enviadas. Salen solas a las "
+        f"{', '.join(get_settings().tiktok_draft_times)} "
+        f"({get_settings().batch_timezone})."
     )
     last = drafts.last_result()
     if last:
@@ -732,6 +738,166 @@ async def _run_tiktok_story_test(
         )
 
 
+def _replace_tiktok_story_jobs(application: Application) -> None:
+    """Programa las historias diarias para TikTok, con horario propio.
+
+    No dependen de /schedule: salen aunque los lotes automaticos esten
+    apagados. Las horas son ``TIKTOK_DRAFT_TIMES`` en la zona de los lotes.
+    """
+    settings = get_settings()
+    job_queue = application.job_queue
+    if job_queue is None:
+        if settings.tiktok_drafts_enabled:
+            raise RuntimeError(
+                "El planificador no esta instalado. Instala python-telegram-bot[job-queue]."
+            )
+        return
+    for job in job_queue.jobs(rf"^{TIKTOK_JOB_NAME_PREFIX}"):
+        job.schedule_removal()
+    if not settings.tiktok_drafts_enabled:
+        return
+    timezone_name = settings.batch_timezone
+    timezone = _load_batch_timezone(timezone_name)
+    for raw_time in settings.tiktok_draft_times:
+        job_queue.run_daily(
+            _tiktok_story_callback,
+            time=schedule_time_to_datetime_time(raw_time, timezone),
+            data={"time": raw_time, "timezone": timezone_name},
+            name=f"{TIKTOK_JOB_NAME_PREFIX}{raw_time}",
+            job_kwargs={
+                "coalesce": True,
+                "max_instances": 1,
+                "misfire_grace_time": 300,
+            },
+        )
+    LOGGER.info(
+        "Scheduled the TikTok story for %s (%s)",
+        ", ".join(settings.tiktok_draft_times),
+        timezone_name,
+    )
+
+
+def _tiktok_story_target(
+    raw_time: str,
+    timezone: ZoneInfo,
+    *,
+    now: datetime | None = None,
+    window: timedelta | None = None,
+) -> datetime | None:
+    """La ultima vez que toco esa hora (hoy, o ayer cerca de medianoche).
+
+    Con ``window`` devuelve ``None`` si esa hora no acaba de pasar.
+    """
+    target_time = schedule_time_to_datetime_time(raw_time, timezone)
+    local_now = (now or datetime.now(timezone)).astimezone(timezone)
+    candidates = [
+        datetime.combine(local_now.date() + timedelta(days=offset), target_time)
+        for offset in (0, -1)
+    ]
+    # Un minuto de margen: el planificador puede despertar un instante antes.
+    past = [
+        candidate
+        for candidate in candidates
+        if candidate <= local_now + timedelta(seconds=60)
+    ]
+    target = max(past) if past else candidates[0]
+    if window is not None and not timedelta(0) <= local_now - target <= window:
+        return None
+    return target
+
+
+def _tiktok_story_slot(target: datetime, timezone_name: str) -> str:
+    return f"{target.date().isoformat()}|{target.strftime('%H:%M')}|{timezone_name}"
+
+
+def _tiktok_story_recipient(drafts: TikTokDrafts) -> tuple[int, int] | None:
+    """Chat y usuario que reciben los avisos: el propietario del bot."""
+    remembered = drafts.notify_chat()
+    if remembered is not None:
+        return remembered
+    owner_id = _telegram_state_store().get_owner_user_id()
+    if owner_id is None:
+        return None
+    return owner_id, owner_id
+
+
+async def _tiktok_story_callback(context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = context.job.data if context.job is not None else {}
+    if not isinstance(data, dict):
+        LOGGER.error("TikTok story job has invalid data: %r", data)
+        return
+    timezone_name = str(data.get("timezone") or get_settings().batch_timezone)
+    target = _tiktok_story_target(
+        str(data.get("time") or ""),
+        _load_batch_timezone(timezone_name),
+    )
+    await _run_tiktok_story_slot(
+        context.application,
+        _tiktok_story_slot(target, timezone_name),
+    )
+
+
+async def _run_tiktok_story_slot(application: Application, scheduled_slot: str) -> None:
+    """Envia la historia de una hora. Si hay un lote en marcha, espera a que acabe."""
+    try:
+        if not get_settings().tiktok_drafts_enabled:
+            return
+        recipient = await asyncio.to_thread(
+            _tiktok_story_recipient, _tiktok_drafts()
+        )
+    except Exception:
+        LOGGER.exception("Could not find who receives the TikTok story")
+        return
+    if recipient is None:
+        LOGGER.warning(
+            "TikTok story for %s skipped: the bot has no owner yet", scheduled_slot
+        )
+        return
+    chat_id, user_id = recipient
+    async with _batch_lock(application):
+        await _send_scheduled_tiktok_story(
+            application,
+            chat_id=chat_id,
+            user_id=user_id,
+            scheduled_slot=scheduled_slot,
+        )
+
+
+def _queue_missed_tiktok_story(
+    application: Application,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Tras arrancar, recupera la historia de una hora que acaba de pasar."""
+    settings = get_settings()
+    if not settings.tiktok_drafts_enabled:
+        return False
+    timezone_name = settings.batch_timezone
+    timezone = _load_batch_timezone(timezone_name)
+    queued = False
+    for raw_time in settings.tiktok_draft_times:
+        target = _tiktok_story_target(
+            raw_time,
+            timezone,
+            now=now,
+            window=timedelta(minutes=TIKTOK_STORY_CATCH_UP_MINUTES),
+        )
+        if target is None:
+            continue
+        LOGGER.warning(
+            "Catching up the TikTok story for %s after startup", target.isoformat()
+        )
+        application.create_task(
+            _run_tiktok_story_slot(
+                application,
+                _tiktok_story_slot(target, timezone_name),
+            ),
+            name=f"tiktok-catchup-{target.strftime('%Y%m%d-%H%M')}",
+        )
+        queued = True
+    return queued
+
+
 async def _send_scheduled_tiktok_story(
     application: Application,
     *,
@@ -739,10 +905,10 @@ async def _send_scheduled_tiktok_story(
     user_id: int,
     scheduled_slot: str,
 ) -> None:
-    """Historia tipo 1 extra de cada lote automatico, como borrador de TikTok.
+    """Historia tipo 1 de una hora programada, como borrador de TikTok.
 
-    Nunca interrumpe el lote: cualquier fallo se cuenta en Telegram y la
-    historia se entrega alli para subirla a mano.
+    Nunca lanza un error: cualquier fallo se cuenta en Telegram y la historia
+    se entrega alli para subirla a mano. Cada hora se atiende una sola vez.
     """
     try:
         if not get_settings().tiktok_drafts_enabled:

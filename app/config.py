@@ -27,6 +27,7 @@ DEFAULT_UPLOAD_SITE_MAX_IMAGE_MB = 20
 DEFAULT_TIKTOK_ACCOUNT_LABEL = "manuel.drop"
 DEFAULT_TIKTOK_DRAFT_LANGUAGE = "es"
 DEFAULT_TIKTOK_DRAFTS_PER_DAY = 2
+DEFAULT_TIKTOK_DRAFT_TIMES = ("08:00", "17:00")
 DEFAULT_TIKTOK_MEDIA_RETENTION_DAYS = 3
 DEFAULT_IMAGE_PROVIDER = "fal"
 DEFAULT_FAL_MODEL = "openai/gpt-image-2/edit"
@@ -217,9 +218,29 @@ class Settings:
     tiktok_account_label: str = DEFAULT_TIKTOK_ACCOUNT_LABEL
     tiktok_draft_language: str = DEFAULT_TIKTOK_DRAFT_LANGUAGE
     tiktok_drafts_per_day: int = DEFAULT_TIKTOK_DRAFTS_PER_DAY
+    tiktok_draft_times: tuple[str, ...] = DEFAULT_TIKTOK_DRAFT_TIMES
     tiktok_media_retention_days: int = DEFAULT_TIKTOK_MEDIA_RETENTION_DAYS
     tiktok_signature_file_name: str = ""
     tiktok_signature_file_content: str = ""
+
+
+
+def parse_tiktok_draft_times(raw_value: str) -> tuple[str, ...]:
+    """Horas del dia (HH:MM) a las que sale una historia para TikTok.
+
+    Lo que no sea una hora valida se ignora; sin ninguna hora valida se usan
+    las de por defecto, para que un valor mal escrito no deje la cuenta sin
+    historias.
+    """
+    times: set[str] = set()
+    for piece in str(raw_value or "").replace(";", ",").split(","):
+        hour, separator, minute = piece.strip().partition(":")
+        if not separator or not hour.isdigit() or not minute.isdigit():
+            continue
+        if len(minute) != 2 or int(hour) > 23 or int(minute) > 59:
+            continue
+        times.add(f"{int(hour):02d}:{minute}")
+    return tuple(sorted(times)) or DEFAULT_TIKTOK_DRAFT_TIMES
 
 
 @lru_cache(maxsize=1)
@@ -517,6 +538,9 @@ def get_settings() -> Settings:
         tiktok_drafts_per_day=max(
             1,
             min(5, _env_int("TIKTOK_DRAFTS_PER_DAY", DEFAULT_TIKTOK_DRAFTS_PER_DAY)),
+        ),
+        tiktok_draft_times=parse_tiktok_draft_times(
+            os.getenv("TIKTOK_DRAFT_TIMES", "")
         ),
         tiktok_media_retention_days=max(
             1,

@@ -2,14 +2,16 @@ import asyncio
 import json
 import os
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from PIL import Image
 
 from app import bot as bot_module
-from app.config import get_settings
+from app.config import get_settings, parse_tiktok_draft_times
 from app.models import (
     GenerationResult,
     Language,
@@ -106,6 +108,8 @@ def _settings(tmp_path, **overrides):
         "tiktok_public_base_url": BASE_URL,
         "tiktok_account_label": "manuel.drop",
         "tiktok_drafts_per_day": 2,
+        "tiktok_draft_times": ("08:00", "17:00"),
+        "batch_timezone": "Europe/Madrid",
         "tiktok_media_retention_days": 3,
         "tiktok_signature_file_name": "",
         "tiktok_signature_file_content": "",
@@ -502,12 +506,15 @@ def test_the_callback_connects_the_account(tmp_path, monkeypatch):
 
 
 # ----------------------------------------------------------------------
-# Enganche en el lote automatico
+# Historia diaria con horario propio
 # ----------------------------------------------------------------------
 class FakeDrafts:
     account_label = "manuel.drop"
 
-    def __init__(self, *, connected=True, missing=(), error=None, claim=True):
+    def __init__(
+        self, *, connected=True, missing=(), error=None, claim=True, notify=None
+    ):
+        self.notify = notify
         self.connected = connected
         self.missing = list(missing)
         self.error = error
@@ -521,6 +528,9 @@ class FakeDrafts:
 
     def is_connected(self):
         return self.connected
+
+    def notify_chat(self):
+        return self.notify
 
     def claim_slot(self, slot, *, day):
         self.claimed.append((slot, day))
@@ -618,7 +628,7 @@ def story_bot(tmp_path, monkeypatch):
     )
 
 
-SLOT = "2027-01-02|08:00|Europe/Madrid|100"
+SLOT = "2027-01-02|08:00|Europe/Madrid"
 
 
 def _run_scheduled(story_bot):
@@ -632,7 +642,7 @@ def _run_scheduled(story_bot):
     )
 
 
-def test_a_scheduled_batch_leaves_a_type_1_story_as_a_draft(story_bot):
+def test_a_scheduled_time_leaves_a_type_1_story_as_a_draft(story_bot):
     drafts = story_bot.use(FakeDrafts())
 
     _run_scheduled(story_bot)
@@ -658,7 +668,7 @@ def test_a_scheduled_batch_leaves_a_type_1_story_as_a_draft(story_bot):
     assert story_bot.sent["albums"] == []
 
 
-def test_a_batch_already_served_does_not_create_another_story(story_bot):
+def test_a_time_already_served_does_not_create_another_story(story_bot):
     drafts = story_bot.use(FakeDrafts(claim=False))
 
     _run_scheduled(story_bot)
@@ -690,7 +700,7 @@ def test_without_a_connected_account_nothing_is_generated(story_bot):
     assert any("/tiktok" in text for text in story_bot.sent["messages"])
 
 
-def test_with_drafts_off_the_batch_is_untouched(story_bot, tmp_path, monkeypatch):
+def test_with_drafts_off_nothing_is_sent(story_bot, tmp_path, monkeypatch):
     off = _settings(tmp_path, tiktok_drafts_enabled=False)
     monkeypatch.setattr(bot_module, "get_settings", lambda: off)
     drafts = story_bot.use(FakeDrafts())
@@ -716,7 +726,7 @@ def test_a_story_that_cannot_be_created_is_reported_not_raised(story_bot):
     assert any("sin fotos" in text for text in story_bot.sent["messages"])
 
 
-def test_only_automatic_batches_send_a_story_to_tiktok(tmp_path, monkeypatch):
+def test_batches_no_longer_send_anything_to_tiktok(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     get_settings.cache_clear()
     calls = []
@@ -748,7 +758,7 @@ def test_only_automatic_batches_send_a_story_to_tiktok(tmp_path, monkeypatch):
             user_id=10,
             count=5,
             source="para las 08:00",
-            scheduled_slot=SLOT,
+            scheduled_slot="2027-01-02|08:00|Europe/Madrid|100",
         )
 
     try:
@@ -756,4 +766,207 @@ def test_only_automatic_batches_send_a_story_to_tiktok(tmp_path, monkeypatch):
     finally:
         get_settings.cache_clear()
 
-    assert calls == [{"chat_id": 100, "user_id": 10, "scheduled_slot": SLOT}]
+    assert calls == []
+
+
+def test_draft_times_accept_a_list_and_ignore_what_is_not_a_time():
+    assert parse_tiktok_draft_times("") == ("08:00", "17:00")
+    assert parse_tiktok_draft_times("17:30, 9:05") == ("09:05", "17:30")
+    assert parse_tiktok_draft_times("25:00; tarde; 8:5; 21:00") == ("21:00",)
+    assert parse_tiktok_draft_times("mañana") == ("08:00", "17:00")
+
+
+def test_the_owner_chat_is_remembered_for_the_notices(tmp_path):
+    drafts, _http, _clock = _drafts(tmp_path)
+
+    assert drafts.notify_chat() is None
+    drafts.remember_chat(555, 10)
+    drafts.remember_chat(555, 10)
+
+    assert _drafts(tmp_path)[0].notify_chat() == (555, 10)
+
+
+class FakeJobQueue:
+    def __init__(self, names=()):
+        self.removed = []
+        self.added = []
+        self._existing = [
+            SimpleNamespace(
+                name=name, schedule_removal=lambda name=name: self.removed.append(name)
+            )
+            for name in names
+        ]
+
+    def jobs(self, _pattern=None):
+        return list(self._existing)
+
+    def run_daily(self, callback, *, time, data, name, job_kwargs):
+        self.added.append(
+            SimpleNamespace(
+                callback=callback, time=time, data=data, name=name, kwargs=job_kwargs
+            )
+        )
+
+
+def test_the_story_has_its_own_daily_times_without_a_batch_schedule(
+    tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(bot_module, "get_settings", lambda: settings)
+    queue = FakeJobQueue(names=[f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00"])
+
+    bot_module._replace_tiktok_story_jobs(SimpleNamespace(job_queue=queue))
+
+    assert queue.removed == [f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00"]
+    assert [job.name for job in queue.added] == [
+        f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00",
+        f"{bot_module.TIKTOK_JOB_NAME_PREFIX}17:00",
+    ]
+    assert [(job.time.hour, job.time.minute) for job in queue.added] == [(8, 0), (17, 0)]
+    assert all(str(job.time.tzinfo) == "Europe/Madrid" for job in queue.added)
+    assert all(
+        job.callback is bot_module._tiktok_story_callback for job in queue.added
+    )
+
+
+def test_with_drafts_off_no_story_time_is_scheduled(tmp_path, monkeypatch):
+    settings = _settings(tmp_path, tiktok_drafts_enabled=False)
+    monkeypatch.setattr(bot_module, "get_settings", lambda: settings)
+    queue = FakeJobQueue(names=[f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00"])
+
+    bot_module._replace_tiktok_story_jobs(SimpleNamespace(job_queue=queue))
+    bot_module._replace_tiktok_story_jobs(SimpleNamespace(job_queue=None))
+
+    assert queue.removed == [f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00"]
+    assert queue.added == []
+
+
+def test_the_real_scheduler_accepts_the_story_times(tmp_path, monkeypatch):
+    from telegram.ext import ApplicationBuilder
+
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(bot_module, "get_settings", lambda: settings)
+    application = ApplicationBuilder().token("123:ABC").build()
+
+    bot_module._replace_tiktok_story_jobs(application)
+    bot_module._replace_tiktok_story_jobs(application)
+
+    jobs = application.job_queue.jobs(rf"^{bot_module.TIKTOK_JOB_NAME_PREFIX}")
+    assert [job.name for job in jobs] == [
+        f"{bot_module.TIKTOK_JOB_NAME_PREFIX}08:00",
+        f"{bot_module.TIKTOK_JOB_NAME_PREFIX}17:00",
+    ]
+    triggers = [str(job.job.trigger) for job in jobs]
+    assert "hour='8', minute='0'" in triggers[0]
+    assert "hour='17', minute='0'" in triggers[1]
+    assert all(str(job.job.trigger.timezone) == "Europe/Madrid" for job in jobs)
+
+
+MADRID = ZoneInfo("Europe/Madrid")
+
+
+def test_the_story_time_is_todays_or_last_nights():
+    at = lambda *parts: datetime(*parts, tzinfo=MADRID)
+
+    target = bot_module._tiktok_story_target("08:00", MADRID, now=at(2027, 1, 2, 8, 0, 3))
+    assert bot_module._tiktok_story_slot(target, "Europe/Madrid") == SLOT
+    # El planificador puede despertar un instante antes de la hora.
+    early = bot_module._tiktok_story_target("08:00", MADRID, now=at(2027, 1, 2, 7, 59, 59))
+    assert early == target
+    late_night = bot_module._tiktok_story_target(
+        "23:50", MADRID, now=at(2027, 1, 3, 0, 10)
+    )
+    assert late_night == at(2027, 1, 2, 23, 50)
+
+
+def test_the_daily_job_sends_the_story_to_the_owner_chat(story_bot, monkeypatch):
+    drafts = story_bot.use(FakeDrafts(notify=(555, 10)))
+    story_bot.application.bot_data["batch_lock"] = asyncio.Lock()
+
+    asyncio.run(bot_module._run_tiktok_story_slot(story_bot.application, SLOT))
+
+    assert drafts.claimed == [(SLOT, "2027-01-02")]
+    request = story_bot.service.requests[0]
+    assert (request.chat_id, request.user_id) == (555, 10)
+    assert drafts.finished[0][1]["status"] == STATUS_IN_INBOX
+
+
+def test_without_a_remembered_chat_the_owner_receives_it(story_bot, monkeypatch):
+    drafts = story_bot.use(FakeDrafts())
+    monkeypatch.setattr(
+        bot_module,
+        "_telegram_state_store",
+        lambda: SimpleNamespace(get_owner_user_id=lambda: 77),
+    )
+
+    asyncio.run(bot_module._run_tiktok_story_slot(story_bot.application, SLOT))
+
+    request = story_bot.service.requests[0]
+    assert (request.chat_id, request.user_id) == (77, 77)
+    assert drafts.claimed == [(SLOT, "2027-01-02")]
+
+
+def test_a_bot_without_owner_sends_nothing(story_bot, monkeypatch):
+    drafts = story_bot.use(FakeDrafts())
+    monkeypatch.setattr(
+        bot_module,
+        "_telegram_state_store",
+        lambda: SimpleNamespace(get_owner_user_id=lambda: None),
+    )
+
+    asyncio.run(bot_module._run_tiktok_story_slot(story_bot.application, SLOT))
+
+    assert story_bot.service.requests == []
+    assert drafts.claimed == []
+
+
+def test_the_story_waits_for_a_running_batch(story_bot):
+    story_bot.use(FakeDrafts(notify=(555, 10)))
+    order = []
+
+    async def run():
+        lock = asyncio.Lock()
+        story_bot.application.bot_data["batch_lock"] = lock
+        await lock.acquire()
+        task = asyncio.ensure_future(
+            bot_module._run_tiktok_story_slot(story_bot.application, SLOT)
+        )
+        await asyncio.sleep(0.05)
+        order.append(len(story_bot.service.requests))
+        lock.release()
+        await task
+        order.append(len(story_bot.service.requests))
+
+    asyncio.run(run())
+
+    assert order == [0, 1]
+
+
+def test_a_restart_soon_after_the_time_still_sends_the_story(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(bot_module, "get_settings", lambda: settings)
+    slots = []
+
+    async def fake_run(_application, slot):
+        slots.append(slot)
+
+    monkeypatch.setattr(bot_module, "_run_tiktok_story_slot", fake_run)
+
+    def queue_at(*parts):
+        tasks = []
+
+        def create_task(coroutine, name=None):
+            tasks.append(name)
+            asyncio.run(coroutine)
+
+        queued = bot_module._queue_missed_tiktok_story(
+            SimpleNamespace(create_task=create_task),
+            now=datetime(*parts, tzinfo=MADRID),
+        )
+        return queued, tasks
+
+    assert queue_at(2027, 1, 2, 8, 20) == (True, ["tiktok-catchup-20270102-0800"])
+    assert slots == [SLOT]
+    assert queue_at(2027, 1, 2, 7, 59) == (False, [])
+    assert queue_at(2027, 1, 2, 10, 0) == (False, [])
+    assert slots == [SLOT]

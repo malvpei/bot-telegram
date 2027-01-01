@@ -624,9 +624,12 @@ a la vez y lista las ultimas imagenes del prefijo seleccionado con preview.
 ### Borradores de TikTok
 
 Opcional y apagado por defecto (`TIKTOK_DRAFTS_ENABLED=false`). Al activarlo,
-cada lote **automatico** (`/schedule`, por ejemplo 08:00 y 17:00) crea al
-terminar una historia tipo 1 mas y la deja como **borrador** en la bandeja de
-una cuenta de TikTok. `/batch` y los videos sueltos no envian nada a TikTok.
+el bot crea a las horas de `TIKTOK_DRAFT_TIMES` (08:00 y 17:00, zona
+`BATCH_TIMEZONE`) una historia tipo 1 como las de los lotes automaticos y la
+deja como **borrador** en la bandeja de una cuenta de TikTok. Tiene horario
+propio: sale aunque `/schedule` este apagado, y si a esa hora hay un lote en
+marcha espera a que termine. `/batch` y los videos sueltos no envian nada a
+TikTok.
 
 - Nunca publica: usa el modo "Upload" de la Content Posting API
   (`post_mode=MEDIA_UPLOAD`). El borrador se abre desde los avisos de la
@@ -634,8 +637,10 @@ una cuenta de TikTok. `/batch` y los videos sueltos no envian nada a TikTok.
   mano.
 - En Telegram siguen llegando el gancho, el titulo y la descripcion. Si TikTok
   rechaza el envio, llega tambien el album completo con el motivo.
-- Tope: `TIKTOK_DRAFTS_PER_DAY` (2). Cada lote programado se atiende una sola
-  vez aunque el bot se reinicie.
+- Tope: `TIKTOK_DRAFTS_PER_DAY` (2). Cada hora se atiende una sola vez; si el
+  bot se reinicia en la hora siguiente, la historia pendiente se envia al
+  arrancar.
+- Los avisos llegan al chat donde el propietario uso `/tiktok` por ultima vez.
 - La historia extra gasta fotos del pool como cualquier otra tipo 1.
 
 TikTok solo acepta fotos por direccion publica (JPEG, sin redirecciones), asi
