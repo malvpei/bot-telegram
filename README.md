@@ -666,6 +666,26 @@ Puesta en marcha (una vez):
    navegador donde la cuenta de TikTok tenga la sesion iniciada. `/tiktok
    probar` envia una historia de prueba; `/tiktok desconectar` olvida la cuenta.
 
+### Historias del generador de Videosaut
+
+Las historias de TikTok pueden salir del generador tipo 1 de Videosaut
+(repositorio privado: codigo, guiones y fotos no se copian aqui). Sus siete
+fotos llevan ya el texto escrito.
+
+1. Se empaqueta el repositorio privado en un `.zip` (carpetas `videosaut/` y
+   `Dropradar-Carruseles/`) y se anota su huella SHA-256 en `APPROVED_PACKS`
+   (`app/tipo1_pack.py`). Solo ese archivo exacto se puede instalar.
+2. Con esa version del bot desplegada, el propietario envia el `.zip` al bot
+   por Telegram (menos de 20 MB). Queda en `data/tipo1_pack/current`.
+3. Desde entonces las historias de las horas de `TIKTOK_DRAFT_TIMES` y
+   `/tiktok probar` salen de ese generador. Si falla, el bot lo avisa y no
+   envia otro tipo de historia. `/tiktok` dice que generador esta en uso.
+
+El generador rota series, guiones y fotos con su propio historial
+(`data/tipo1_pack/runs/vuelta-NNN/`). Cuando agota sus combinaciones, el bot
+empieza otra vuelta y avisa de que los carruseles se repiten. Para cambiar
+guiones o fotos: paquete nuevo, huella nueva en el codigo, desplegar y enviar.
+
 El permiso de la cuenta queda en `data/state/tiktok_drafts.json` (secreto, se
 renueva solo; caduca si pasan 180 dias sin usarse).
 

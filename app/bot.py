@@ -63,6 +63,7 @@ from app.models import (
 from app.service import VideoCreationService
 from app.state import BATCH_SCHEDULE_SCHEMA_VERSION, StateStore
 from app.tiktok_drafts import TikTokDraftError, TikTokDrafts
+from app.tipo1_pack import MAX_PACK_BYTES, Tipo1Pack, Tipo1PackError
 
 
 (
@@ -262,6 +263,12 @@ def run_bot() -> None:
     application.add_handler(CommandHandler("programar", schedule_command))
     application.add_handler(CommandHandler("batch_reset", batch_reset_command))
     application.add_handler(CommandHandler("tiktok", tiktok_command))
+    application.add_handler(
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Document.FileExtension("zip"),
+            tiktok_pack_document,
+        )
+    )
     application.add_handler(wizard_handler)
     application.add_handler(CallbackQueryHandler(_authorized_callback(template_video_button), pattern=TEMPLATE_VIDEO_CALLBACK_PATTERN))
     application.add_handler(CallbackQueryHandler(_authorized_callback(regenerate_choice), pattern=r"^regen:(?:accept|skip_account|cancel)$"))
@@ -594,6 +601,10 @@ def _tiktok_drafts() -> TikTokDrafts:
     return TikTokDrafts(get_settings())
 
 
+def _tipo1_pack() -> Tipo1Pack:
+    return Tipo1Pack(get_settings().data_dir)
+
+
 def _tiktok_story_language() -> Language:
     try:
         return Language(get_settings().tiktok_draft_language)
@@ -659,6 +670,63 @@ async def tiktok_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def tiktok_pack_document(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """El propietario envia el .zip del generador tipo 1 de Videosaut.
+
+    Solo se instala el paquete cuya huella esta autorizada en el codigo del
+    bot (ver app/tipo1_pack.py); cualquier otro archivo se rechaza.
+    """
+    if not await _ensure_admin(update):
+        return
+    message = update.effective_message
+    document = message.document if message else None
+    if message is None or document is None:
+        return
+    if (document.file_size or 0) > MAX_PACK_BYTES:
+        await message.reply_text(
+            "No instalo el paquete: supera los 20 MB que Telegram deja "
+            "descargar a un bot."
+        )
+        return
+    pack = _tipo1_pack()
+    target = await asyncio.to_thread(pack.upload_path)
+    try:
+        telegram_file = await document.get_file(
+            read_timeout=TELEGRAM_READ_TIMEOUT,
+            connect_timeout=TELEGRAM_CONNECT_TIMEOUT,
+            pool_timeout=TELEGRAM_POOL_TIMEOUT,
+        )
+        await telegram_file.download_to_drive(
+            custom_path=target,
+            read_timeout=TELEGRAM_MEDIA_WRITE_TIMEOUT,
+            connect_timeout=TELEGRAM_CONNECT_TIMEOUT,
+            pool_timeout=TELEGRAM_POOL_TIMEOUT,
+        )
+        # No se cambia el generador mientras se esta creando una historia.
+        async with _batch_lock(context.application):
+            summary = await asyncio.to_thread(pack.install, target)
+    except Tipo1PackError as error:
+        await message.reply_text(f"No instalo el paquete: {error}.")
+        return
+    except TelegramError as error:
+        LOGGER.exception("Could not download the type 1 pack")
+        await message.reply_text(f"No pude descargar el archivo de Telegram: {error}")
+        return
+    finally:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.warning("Could not remove %s", target)
+    await message.reply_text(
+        f"Paquete tipo 1 instalado: {summary.get('label', '')}.\n"
+        f"Desde ahora las historias para TikTok ({_tiktok_drafts().account_label}) "
+        "salen de este generador, con el texto ya escrito en las fotos.\n"
+        "Probar ahora: /tiktok probar"
+    )
+
+
 def _format_tiktok_status(drafts: TikTokDrafts, *, with_link: bool = False) -> str:
     label = drafts.account_label
     lines = [f"Borradores de TikTok ({label})"]
@@ -689,6 +757,22 @@ def _format_tiktok_status(drafts: TikTokDrafts, *, with_link: bool = False) -> s
     if last:
         detail = f" ({last['detail']})" if last.get("detail") else ""
         lines.append(f"Ultimo envio: {last.get('status', '-')}{detail}")
+    pack = _tipo1_pack().summary()
+    if pack is None:
+        lines.append(
+            "Historias: las tipo 1 de este bot (el generador de Videosaut no "
+            "esta instalado)."
+        )
+    elif not pack["authorized"]:
+        lines.append(
+            "Historias: el paquete de Videosaut instalado ya no esta autorizado; "
+            "envia el nuevo."
+        )
+    else:
+        lines.append(
+            f"Historias: generador tipo 1 de Videosaut ({pack['label']}). "
+            f"Vuelta {pack['round']}, {pack['stories_in_round']} carruseles hechos."
+        )
     if with_link:
         try:
             link = drafts.connect_url()
@@ -983,6 +1067,13 @@ async def _create_and_send_tiktok_story(
     Devuelve el resultado del borrador, o ``None`` si TikTok no lo acepto y la
     historia se entrego completa en Telegram.
     """
+    pack = _tipo1_pack()
+    if await asyncio.to_thread(pack.installed):
+        # Con el generador de Videosaut instalado, la historia sale solo de el:
+        # si falla se avisa, no se sustituye por otro tipo de historia.
+        return await _create_and_send_pack_story(
+            application, chat_id=chat_id, drafts=drafts, pack=pack
+        )
     settings = get_settings()
     language = _tiktok_story_language()
     accounts = _load_accounts_by_gender(settings).get(VideoGender.MALE, [])
@@ -1069,6 +1160,76 @@ async def _create_and_send_tiktok_story(
             chat_id,
             f"Aviso: quedan {result.pool_remaining} fotos disponibles en el pool.",
         )
+    return draft
+
+
+async def _create_and_send_pack_story(
+    application: Application,
+    *,
+    chat_id: int,
+    drafts: TikTokDrafts,
+    pack: Tipo1Pack,
+):
+    """Historia tipo 1 del generador de Videosaut, como borrador de TikTok.
+
+    Las siete fotos llevan ya su texto. Devuelve el resultado del borrador, o
+    ``None`` si TikTok no lo acepto y la historia se entrego en Telegram.
+    """
+    language = _tiktok_story_language().value
+    story = await asyncio.to_thread(pack.generate, language)
+    label = drafts.account_label
+    await _send_message(
+        application,
+        chat_id,
+        f"Historia tipo 1 {language.upper()} para TikTok ({label}).\n"
+        f"Generador de Videosaut: serie {story.series}, guion {story.variant}.",
+    )
+    if story.new_round:
+        await _send_message(
+            application,
+            chat_id,
+            "Aviso: el generador ya habia usado todas sus combinaciones de "
+            f"fotos y guiones. Empiezo la vuelta {story.round_number}: desde "
+            "ahora los carruseles repiten los de la vuelta anterior.",
+        )
+    try:
+        draft = await asyncio.to_thread(
+            drafts.publish_slides,
+            story.slides,
+            title=story.title,
+            description=story.description,
+        )
+    except TikTokDraftError as error:
+        LOGGER.warning("TikTok did not accept the draft: %s", error)
+        await _send_message(
+            application,
+            chat_id,
+            f"TikTok no acepto el borrador: {error}.\n"
+            "Te dejo la historia aqui para subirla a mano.",
+        )
+        await _send_message(application, chat_id, story.title)
+        await _send_message(application, chat_id, story.description)
+        await _send_image_document_album(application, chat_id, story.slides)
+        return None
+
+    await _send_message(application, chat_id, story.title)
+    await _send_message(application, chat_id, story.description)
+    if draft.delivered:
+        closing = (
+            f"Borrador en TikTok ({label}): {draft.photos} fotos con el texto ya "
+            "puesto. En la aplicacion: Bandeja de entrada > Notificaciones del "
+            "sistema > Plataforma TikTok. Abrelo y publicalo."
+        )
+    else:
+        closing = (
+            f"TikTok ha aceptado las {draft.photos} fotos para {label} y las esta "
+            "descargando; el aviso puede tardar unos minutos en aparecer."
+        )
+    await _send_message(application, chat_id, closing)
+    try:
+        await asyncio.to_thread(pack.prune_images)
+    except OSError:
+        LOGGER.exception("Could not prune old type 1 images")
     return draft
 
 
